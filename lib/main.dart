@@ -65,7 +65,7 @@ class _VoiceAssistantHomeState extends State<VoiceAssistantHome> {
     for (var p in MasterData.projectCodes) {
       initial.add({
         "type": "ప్రాజెక్ట్ కోడ్",
-        "title": "${p['code']} - ${p['title']}",
+        "title": "${p['code'] ?? ''} - ${p['title'] ?? ''}",
         "details": p['details'] ?? "",
       });
     }
