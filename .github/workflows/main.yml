@@ -1,13 +1,35 @@
 name: Build Ayurveda Assistant APK
-on: [push, workflow_dispatch]
+on:
+  push:
+  workflow_dispatch:
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
       - uses: subosito/flutter-action@v2
         with:
-          channel: 'stable'
+          channel: stable
+      - name: Fresh Android scaffolding (old FlutLab android/ios files removed)
+        run: |
+          rm -rf android ios web test .metadata
+          flutter create . --platforms=android --project-name ayurveda_assistant --org com.swamysri
+      - name: App name and TTS permission
+        run: |
+          python3 - <<'PY'
+          import re
+          m = 'android/app/src/main/AndroidManifest.xml'
+          s = open(m, encoding='utf-8').read()
+          s = re.sub(r'android:label="[^"]*"', 'android:label="ఆయుర్వేద అసిస్టెంట్"', s, count=1)
+          tts = '<intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>'
+          if '<queries>' in s and 'TTS_SERVICE' not in s:
+              s = s.replace('<queries>', '<queries>\n        ' + tts, 1)
+          open(m, 'w', encoding='utf-8').write(s)
+          PY
       - run: flutter pub get
       - run: flutter build apk --release
       - uses: actions/upload-artifact@v4
