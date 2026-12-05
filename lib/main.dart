@@ -1,5 +1,9 @@
+import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:speech_to_text/speech_to_text.dart' as stt;
+import 'package:file_picker/file_picker.dart';
 import 'data/master_data.dart';
 
 void main() {
@@ -15,44 +19,167 @@ class AyurvedaAssistantApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       title: 'ఆయుర్వేద పరంపర అసిస్టెంట్',
       theme: ThemeData(
-        primarySwatch: Colors.green,
-        scaffoldBackgroundColor: const Color(0xFFF4F8F4),
+        primaryColor: const Color(0xFF1B5E20),
+        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF1B5E20)),
         useMaterial3: true,
       ),
-      home: const AssistantHomePage(),
+      home: const VoiceAssistantHome(),
     );
   }
 }
 
-class AssistantHomePage extends StatefulWidget {
-  const AssistantHomePage({super.key});
+class VoiceAssistantHome extends StatefulWidget {
+  const VoiceAssistantHome({super.key});
 
   @override
-  State<AssistantHomePage> createState() => _AssistantHomePageState();
+  State<VoiceAssistantHome> createState() => _VoiceAssistantHomeState();
 }
 
-class _AssistantHomePageState extends State<AssistantHomePage> {
-  int _selectedIndex = 0;
-  String _searchQuery = "";
-  final FlutterTts _flutterTts = FlutterTts();
+class _VoiceAssistantHomeState extends State<VoiceAssistantHome> {
+  final FlutterTts _tts = FlutterTts();
+  final stt.SpeechToText _speech = stt.SpeechToText();
+  final TextEditingController _searchController = TextEditingController();
+
+  bool _isListening = false;
+  String _spokenWords = "కింద ఉన్న మైక్ నొక్కి తెలుగులో లేదా ఇంగ్లీష్‌లో అడగండి...";
+  String _voiceLocale = "te-IN";
+  List> _allRecords = [];
+  List> _filteredRecords = [];
+  int _importedCount = 0;
 
   @override
   void initState() {
     super.initState();
     _initTts();
+    _loadDefaultRecords();
   }
 
   Future<void> _initTts() async {
-    await _flutterTts.setLanguage("te-IN");
-    await _flutterTts.setSpeechRate(0.48);
+    await _tts.setLanguage("te-IN");
+    await _tts.setSpeechRate(0.48);
+    await _tts.setPitch(1.0);
+  }
+
+  void _loadDefaultRecords() {
+    final List> initial = [];
+    for (var p in MasterData.projectCodes) {
+      initial.add({
+        "type": "ప్రాజెక్ట్ కోడ్",
+        "title": "${p['code']} - ${p['title']}",
+        "details": p['details'] ?? "",
+      });
+    }
+    setState(() {
+      _allRecords = initial;
+      _filteredRecords = initial;
+    });
   }
 
   Future<void> _speak(String text) async {
-    await _flutterTts.stop();
-    await _flutterTts.speak(text);
+    await _tts.stop();
+    await _tts.setLanguage(_voiceLocale);
+    await _tts.speak(text);
   }
 
-  bool get _isTuesday => DateTime.now().weekday == DateTime.tuesday;
+  Future<void> _toggleListening() async {
+    if (!_isListening) {
+      bool available = await _speech.initialize(
+        onStatus: (status) {
+          if (status == 'done' || status == 'notListening') {
+            setState(() => _isListening = false);
+          }
+        },
+        onError: (error) {
+          setState(() {
+            _isListening = false;
+            _spokenWords = "వాయిస్ వినబడలేదు. మళ్లీ మైక్ నొక్కి మాట్లాడండి.";
+          });
+        },
+      );
+
+      if (available) {
+        setState(() {
+          _isListening = true;
+          _spokenWords = "వింటున్నాను... మాట్లాడండి...";
+        });
+        _speech.listen(
+          localeId: _voiceLocale,
+          onResult: (result) {
+            setState(() {
+              _spokenWords = result.recognizedWords;
+              _searchController.text = result.recognizedWords;
+            });
+            _runSearch(result.recognizedWords, autoSpeak: result.finalResult);
+          },
+        );
+      } else {
+        setState(() {
+          _spokenWords = "ఫోన్ సెట్టింగ్స్‌లో ఈ యాప్‌కు Microphone అనుమతి ఇవ్వండి.";
+        });
+      }
+    } else {
+      setState(() => _isListening = false);
+      await _speech.stop();
+    }
+  }
+
+  void _runSearch(String query, {bool autoSpeak = false}) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) {
+      setState(() => _filteredRecords = _allRecords);
+      return;
+    }
+
+    final matches = _allRecords.where((item) {
+      return (item['title'] ?? '').toLowerCase().contains(q) ||
+          (item['details'] ?? '').toLowerCase().contains(q);
+    }).toList();
+
+    setState(() => _filteredRecords = matches);
+
+    if (autoSpeak) {
+      if (matches.isNotEmpty) {
+        final top = matches.first;
+        _speak("${top['title']}. ${top['details']}");
+      } else {
+        _speak("$query గురించి రికార్డులలో సమాచారం దొరకలేదు.");
+      }
+    }
+  }
+
+  Future<void> _importFilesFromPhone() async {
+    FilePickerResult? result = await FilePicker.platform.pickFiles(
+      allowMultiple: true,
+      type: FileType.custom,
+      allowedExtensions: ['csv', 'txt'],
+    );
+
+    if (result != null) {
+      int added = 0;
+      for (var file in result.files) {
+        if (file.path != null) {
+          final lines = await File(file.path!).readAsLines(encoding: utf8);
+          for (var line in lines) {
+            if (line.trim().isEmpty) continue;
+            final parts = line.split(',');
+            final title = parts.first.trim();
+            final details = parts.length > 1 ? parts.sublist(1).join(', ').trim() : line.trim();
+            _allRecords.add({
+              "type": file.name,
+              "title": title,
+              "details": details,
+            });
+            added++;
+          }
+        }
+      }
+      setState(() {
+        _importedCount += added;
+        _filteredRecords = _allRecords;
+      });
+      _speak("$added కొత్త రికార్డులు విజయవంతంగా చేర్చబడ్డాయి.");
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -60,227 +187,102 @@ class _AssistantHomePageState extends State<AssistantHomePage> {
       appBar: AppBar(
         backgroundColor: const Color(0xFF1B5E20),
         foregroundColor: Colors.white,
-        title: const Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text("ఆయుర్వేద పరంపర అసిస్టెంట్",
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-            Text("డా. సింహాచలం లక్ష్మణస్వామి • Offline Mode",
-                style: TextStyle(fontSize: 12, color: Colors.white70)),
-          ],
-        ),
+        title: const Text("ఆయుర్వేద వాయిస్ అసిస్టెంట్", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
         actions: [
+          TextButton(
+            onPressed: () {
+              setState(() {
+                _voiceLocale = _voiceLocale == "te-IN" ? "en-IN" : "te-IN";
+              });
+            },
+            child: Text(
+              _voiceLocale == "te-IN" ? "తెలుగు" : "ENG",
+              style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.bold),
+            ),
+          ),
           IconButton(
-            icon: const Icon(Icons.stop_circle_outlined),
-            tooltip: "వాయిస్ ఆపండి",
-            onPressed: () => _flutterTts.stop(),
-          )
+            icon: const Icon(Icons.upload_file),
+            tooltip: "1000+ మొక్కల CSV/TXT ఫైల్ లోడ్ చేయండి",
+            onPressed: _importFilesFromPhone,
+          ),
         ],
       ),
       body: Column(
         children: [
-          if (_isTuesday)
-            Container(
-              width: double.infinity,
-              color: Colors.amber.shade800,
-              padding: const EdgeInsets.all(8),
-              child: const Text(
-                "🔕 నేడు మంగళవారం: మౌనవ్రతం & వీరాంజనేయ ఆయుర్వేద ఫార్మసీ సెలవు దినం",
-                textAlign: TextAlign.center,
-                style:
-                    TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-              ),
-            ),
-          if (_selectedIndex != 3)
-            Padding(
-              padding: const EdgeInsets.all(10.0),
-              child: TextField(
-                decoration: InputDecoration(
-                  hintText: "పేరు లేదా కోడ్ ద్వారా వెతకండి...",
-                  prefixIcon: const Icon(Icons.search, color: Colors.green),
-                  filled: true,
-                  fillColor: Colors.white,
-                  border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide.none),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            color: Colors.green.shade50,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  "మొత్తం రికార్డులు: ${_allRecords.length} (లోడ్ చేసినవి: $_importedCount)",
+                  style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF1B5E20)),
                 ),
-                onChanged: (val) =>
-                    setState(() => _searchQuery = val.toLowerCase()),
-              ),
+                const SizedBox(height: 6),
+                Text(
+                  _spokenWords,
+                  style: TextStyle(
+                    fontSize: 15,
+                    color: _isListening ? Colors.red.shade700 : Colors.black87,
+                    fontWeight: _isListening ? FontWeight.bold : FontWeight.normal,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _searchController,
+                  onChanged: (val) => _runSearch(val),
+                  decoration: InputDecoration(
+                    hintText: "మొక్క పేరు లేదా #ALS కోడ్ టైప్ చేయండి...",
+                    filled: true,
+                    fillColor: Colors.white,
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: IconButton(
+                      icon: const Icon(Icons.clear),
+                      onPressed: () {
+                        _searchController.clear();
+                        _runSearch("");
+                      },
+                    ),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                ),
+              ],
             ),
-          Expanded(child: _buildBody()),
+          ),
+          Expanded(
+            child: ListView.builder(
+              padding: const EdgeInsets.all(10),
+              itemCount: _filteredRecords.length,
+              itemBuilder: (context, index) {
+                final item = _filteredRecords[index];
+                return Card(
+                  child: ListTile(
+                    title: Text(item['title'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold)),
+                    subtitle: Text(item['details'] ?? ''),
+                    trailing: IconButton(
+                      icon: const Icon(Icons.volume_up, color: Color(0xFF1B5E20)),
+                      onPressed: () => _speak("${item['title']}. ${item['details']}"),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
         ],
       ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _selectedIndex,
-        onDestinationSelected: (idx) => setState(() {
-          _selectedIndex = idx;
-          _searchQuery = "";
-        }),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.vpn_key), label: "కోడ్‌లు"),
-          NavigationDestination(
-              icon: Icon(Icons.medical_services), label: "ఔషధాలు (15)"),
-          NavigationDestination(icon: Icon(Icons.eco), label: "మూలికలు (20)"),
-          NavigationDestination(
-              icon: Icon(Icons.account_balance), label: "సంస్థ & మౌనవ్రతం"),
-        ],
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _toggleListening,
+        backgroundColor: _isListening ? Colors.red : const Color(0xFF1B5E20),
+        foregroundColor: Colors.white,
+        icon: Icon(_isListening ? Icons.mic_off : Icons.mic, size: 28),
+        label: Text(
+          _isListening ? "వింటున్నాను..." : "మాట్లాడండి (Voice)",
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+        ),
       ),
     );
-  }
-
-  Widget _buildBody() {
-    if (_selectedIndex == 0) {
-      final list = MasterData.projectCodes
-          .where((e) =>
-              e["code"]!.toLowerCase().contains(_searchQuery) ||
-              e["title"]!.toLowerCase().contains(_searchQuery) ||
-              e["details"]!.toLowerCase().contains(_searchQuery))
-          .toList();
-
-      return ListView.builder(
-        itemCount: list.length,
-        itemBuilder: (context, i) {
-          final item = list[i];
-          return Card(
-            margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            child: ListTile(
-              title: Text(item["code"]!,
-                  style: const TextStyle(
-                      fontWeight: FontWeight.bold, color: Color(0xFF1B5E20))),
-              subtitle: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(item["title"]!,
-                      style: const TextStyle(fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 4),
-                  Text(item["details"]!),
-                ],
-              ),
-              trailing: IconButton(
-                icon: const Icon(Icons.volume_up, color: Colors.green),
-                onPressed: () => _speak("${item['title']}. ${item['details']}"),
-              ),
-            ),
-          );
-        },
-      );
-    } else if (_selectedIndex == 1) {
-      final list = MasterData.medicines
-          .where((e) =>
-              e["name"]!.toLowerCase().contains(_searchQuery) ||
-              e["herbs"]!.toLowerCase().contains(_searchQuery) ||
-              e["use"]!.toLowerCase().contains(_searchQuery))
-          .toList();
-
-      return ListView.builder(
-        itemCount: list.length,
-        itemBuilder: (context, i) {
-          final item = list[i];
-          return Card(
-            margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            child: ListTile(
-              title: Text("${item['id']} • ${item['name']}",
-                  style: const TextStyle(fontWeight: FontWeight.bold)),
-              subtitle: Text(
-                  "మూలికలు: ${item['herbs']}\nఉపయోగాలు: ${item['use']}\nవాడే విధానం: ${item['dose']}"),
-              isThreeLine: true,
-              trailing: IconButton(
-                icon: const Icon(Icons.volume_up, color: Colors.green),
-                onPressed: () => _speak(
-                    "${item['name']}. మూలికలు: ${item['herbs']}. ఉపయోగాలు: ${item['use']}. వాడే విధానం: ${item['dose']}"),
-              ),
-            ),
-          );
-        },
-      );
-    } else if (_selectedIndex == 2) {
-      final list = MasterData.plants
-          .where((e) =>
-              e["name"]!.toLowerCase().contains(_searchQuery) ||
-              e["botanical"]!.toLowerCase().contains(_searchQuery) ||
-              e["use"]!.toLowerCase().contains(_searchQuery))
-          .toList();
-
-      return ListView.builder(
-        itemCount: list.length,
-        itemBuilder: (context, i) {
-          final item = list[i];
-          return Card(
-            margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            child: ListTile(
-              title: Text("${item['name']} (${item['botanical']})",
-                  style: const TextStyle(
-                      fontWeight: FontWeight.bold, color: Color(0xFF2E7D32))),
-              subtitle: Text(
-                  "భాగం: ${item['part']} | స్థలం: ${item['place']}\nగుణాలు: ${item['use']}"),
-              isThreeLine: true,
-              trailing: IconButton(
-                icon: const Icon(Icons.volume_up, color: Colors.green),
-                onPressed: () => _speak(
-                    "${item['name']}. ఉపయోగపడే భాగం: ${item['part']}. ఔషధ గుణాలు: ${item['use']}"),
-              ),
-            ),
-          );
-        },
-      );
-    } else {
-      return ListView(
-        padding: const EdgeInsets.all(14),
-        children: [
-          Card(
-            color: Colors.green.shade50,
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text("అధికారిక వివరాలు",
-                      style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                          color: Color(0xFF1B5E20))),
-                  const Divider(),
-                  Text("• ${MasterData.organization}"),
-                  Text("• ${MasterData.pharmacyHeader}"),
-                  Text("• చిరునామా: ${MasterData.location}"),
-                  const Text("• వెబ్‌సైట్: ayurvahini.com | sugarcure.in"),
-                  const Text("• ఇమెయిల్: admin@ayurvahini.com"),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 10),
-          Card(
-            color: Colors.orange.shade50,
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text("మంగళవారం మౌనవ్రత ఆటో-రిప్లై సందేశం",
-                      style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.deepOrange)),
-                  const Divider(),
-                  const Text(
-                    "నమస్కారం. ప్రతి మంగళవారం డా. సింహాచలం లక్ష్మణస్వామి గారు మౌనవ్రతంలో ఉంటారు మరియు వీరాంజనేయ ఆయుర్వేద ఫార్మసీకి సెలవు. అత్యవసరమైతే వాట్సాప్ మెసేజ్ పంపగలరు. ధన్యవాదాలు.",
-                    style: TextStyle(fontSize: 15),
-                  ),
-                  const SizedBox(height: 8),
-                  ElevatedButton.icon(
-                    onPressed: () => _speak(
-                        "నమస్కారం. ప్రతి మంగళవారం డాక్టర్ సింహాచలం లక్ష్మణస్వామి గారు మౌనవ్రతంలో ఉంటారు మరియు వీరాంజనేయ ఆయుర్వేద ఫార్మసీకి సెలవు."),
-                    icon: const Icon(Icons.volume_up),
-                    label: const Text("వాయిస్ టెస్ట్ చేయండి"),
-                  )
-                ],
-              ),
-            ),
-          ),
-        ],
-      );
-    }
   }
 }
