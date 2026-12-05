@@ -1,16 +1,7 @@
-name: ayurveda_parampara_assistant
-description: Offline Personal Assistant for Simhachalam Lakshmana Swamy
-publish_to: 'none'
-version: 1.0.0+1
-
-environment:
-  sdk: '>=3.0.0 <4.0.0'
-
 dependencies:
   flutter:
     sdk: flutter
-  flutter_tts: ^4.0.2          # తెలుగు వాయిస్ ద్వారా చదివి వినిపించడానికి (Offline TTS)
-  url_launcher: ^6.2.5         # ayurvahini.com మరియు WhatsApp ఓపెన్ చేయడానికి
-
-flutter:
-  uses-material-design: true
+  flutter_tts: ^4.2.5
+  speech_to_text: ^7.0.0
+  file_picker: ^8.1.2
+  permission_handler: ^11.3.1
